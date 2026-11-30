@@ -1,5 +1,6 @@
 
 import "./globals.css";
+import SessionProvider from "./SessionProvider";
 
 export const metadata = {
   title: "공사다잡 - 공지사항 다 잡아",
@@ -9,7 +10,7 @@ export const metadata = {
 export default function RootLayout({ children }) {
   return (
     <html lang="ko">
-      <body>{children}</body>
+      <body><SessionProvider>{children}</SessionProvider></body>
     </html>
   );
 }

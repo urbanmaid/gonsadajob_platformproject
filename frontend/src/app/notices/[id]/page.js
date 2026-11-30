@@ -1,24 +1,14 @@
+"use client";
 
-import { notFound } from "next/navigation";
-import { notices } from "../../noticeData";
+import { useParams } from "next/navigation";
+import { Suspense } from "react";
 import NoticeDetail from "./NoticeDetail";
 
-export function generateStaticParams() {
-  return notices.map((notice) => ({
-    id: String(notice.id),
-  }));
+function NoticeRoute() {
+  const { id } = useParams();
+  return <NoticeDetail key={id} id={id} />;
 }
 
-export default async function NoticePage({ params }) {
-  const { id } = await params;
-
-  const notice = notices.find(
-    (item) => String(item.id) === id
-  );
-
-  if (!notice) {
-    notFound();
-  }
-
-  return <NoticeDetail notice={notice} />;
+export default function NoticePage() {
+  return <Suspense fallback={<p role="status">공지를 불러오는 중입니다…</p>}><NoticeRoute /></Suspense>;
 }

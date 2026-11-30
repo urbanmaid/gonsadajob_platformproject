@@ -1,368 +1,78 @@
-
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import styles from "./detail.module.css";
-import {
-  useDemoList,
-  initialTasks,
-  BOOKMARK_KEY,
-  TASK_KEY,
-} from "../../demoStorage";
+import { useApi, request } from "../../../lib/useApi";
+import { useSession } from "../../SessionProvider";
+import { ELIGIBILITY_LABELS, formatDate, safeUrl } from "../../../lib/contracts";
+import ApiState from "../../ApiState";
 
-function subscribe(callback) {
-  window.addEventListener("storage", callback);
-  return () =>
-    window.removeEventListener("storage", callback);
+function ExternalLink({ url, children }) {
+  const href = safeUrl(url);
+  return href ? <a href={href} target="_blank" rel="noopener noreferrer">{children} ↗</a> : <span>{children}</span>;
 }
 
-function getSnapshot() {
-  try {
-    return localStorage.getItem("gonsadajob_profile");
-  } catch {
-    return null;
-  }
-}
-
-function getServerSnapshot() {
-  return null;
-}
-
-function parseProfile(value) {
-  try {
-    return value ? JSON.parse(value) : null;
-  } catch {
-    return null;
-  }
-}
-
-function normalize(value) {
-  return String(value || "").replace(/\s/g, "");
-}
-
-function checkCondition(required, actual) {
-  if (required === "전체") return true;
-  if (!required || !actual) return null;
-
-  return normalize(required) === normalize(actual);
-}
-
-function checkEligibility(notice, profile) {
-  if (!profile) {
-    return {
-      status: "추가 확인 필요",
-      type: "unknown",
-      reason: "개인화 프로필을 먼저 설정해 주세요.",
-    };
-  }
-
-  const doubleMajorMatch =
-    Boolean(profile.doubleMajor) &&
-    normalize(notice.department) ===
-      normalize(profile.doubleMajor);
-
-  const campus = doubleMajorMatch
-    ? true
-    : checkCondition(notice.campus, profile.campus);
-
-  const department = doubleMajorMatch
-    ? true
-    : checkCondition(
-        notice.department,
-        profile.department
-      );
-
-  const grade = checkCondition(
-    notice.grade,
-    profile.grade
-  );
-
-  const residence = checkCondition(
-    notice.residence,
-    profile.residence
-  );
-
-  const conditions = [
-    campus, department, grade, residence,
-  ];
-
-  if (conditions.includes(false)) {
-    return {
-      status: "기본 조건 불충족",
-      type: "unmatched",
-      reason:
-        "현재 프로필과 예시 공지의 기본 대상 조건에 차이가 있습니다.",
-    };
-  }
-
-  if (conditions.includes(null)) {
-    return {
-      status: "추가 확인 필요",
-      type: "unknown",
-      reason:
-        "입력된 정보만으로는 기본 조건을 모두 확인할 수 없습니다.",
-    };
-  }
-
-  return {
-    status: "기본 조건 충족",
-    type: "matched",
-    reason:
-      "캠퍼스, 학과, 학년 및 거주 방식의 기본 조건이 일치합니다. 세부 신청 자격은 별도 확인이 필요합니다.",
-  };
-}
-
-export default function NoticeDetail({ notice }) {
-
-  const [bookmarks, setBookmarks] = useDemoList(
-    BOOKMARK_KEY,
-    []
-  );
-
-  const [tasks, setTasks] = useDemoList(
-    TASK_KEY,
-    initialTasks
-  );
-
-  const isBookmarked = bookmarks.includes(notice.id);
-
-  const taskId = `notice-${notice.id}`;
-
-  const savedTask = tasks.find(
-    (task) => task.id === taskId
-  );
-
-  function toggleBookmark() {
-    setBookmarks((previous) =>
-      previous.includes(notice.id)
-        ? previous.filter((id) => id !== notice.id)
-        : [...previous, notice.id]
-    );
-  }
-
-  function addTask() {
-    setTasks((previous) => {
-      if (previous.some((task) => task.id === taskId)) {
-        return previous;
+export default function NoticeDetail({ id }) {
+  const { session } = useSession();
+  const resource = useApi(`/notices/${encodeURIComponent(id)}`);
+  const eligibility = useApi(resource.data ? `/notices/${encodeURIComponent(id)}/eligibility` : null, { authenticated: true });
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [taskAdded, setTaskAdded] = useState(false);
+  const notice = resource.data;
+  async function mutate(action) {
+    if (!session) { setMessage("로그인 후 사용할 수 있습니다."); return; }
+    setBusy(true); setMessage("");
+    try {
+      if (action === "bookmark") {
+        await request(notice.bookmarked ? `/bookmarks/${notice.id}` : "/bookmarks", {
+          method: notice.bookmarked ? "DELETE" : "POST",
+          ...(notice.bookmarked ? {} : { body: { notice_id: notice.id } }),
+        });
+        resource.reload();
+      } else {
+        await request("/todos", { method: "POST", body: { notice_id: notice.id } });
+        setTaskAdded(true); setMessage("나의 일정 및 To-do에 추가했습니다.");
       }
-
-      return [
-        ...previous,
-        {
-          id: taskId,
-          title: notice.title + " 준비",
-          date: notice.deadline,
-          done: false,
-        },
-      ];
-    });
+    } catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
   }
-
-  function toggleSavedTask() {
-    setTasks((previous) =>
-      previous.map((task) =>
-        task.id === taskId
-          ? { ...task, done: !task.done }
-          : task
-      )
-    );
-  }
-
-  function removeTask() {
-    setTasks((previous) =>
-      previous.filter((task) => task.id !== taskId)
-    );
-  }
-
-  const storedProfile = useSyncExternalStore(
-    subscribe,
-    getSnapshot,
-    getServerSnapshot
-  );
-
-  const profile = parseProfile(storedProfile);
-  const eligibility = checkEligibility(notice, profile);
-
-  return (
-    <div className={styles.page}>
-      <header className={styles.header}>
-        <Link href="/" className={styles.brand}>
-          <span className={styles.logo}>✓</span>
-          <div>
-            <strong>공사다잡</strong>
-            <small>공지사항 다 잡아</small>
-          </div>
-        </Link>
-
-        <Link href="/" className={styles.backButton}>
-          ← 공지 목록
-        </Link>
-      </header>
-
-      <main className={styles.container}>
-        <p className={styles.breadcrumb}>
-          대시보드 / 공지사항 / 상세보기
-        </p>
-
-        <article className={styles.card}>
-          <div className={styles.badges}>
-            <span className={styles.category}>
-              {notice.category}
-            </span>
-            <span className={styles.campus}>
-              {notice.campus === "전체"
-                ? "공통 캠퍼스"
-                : notice.campus}
-            </span>
-            <span className={styles.demo}>
-              예시 공지
-            </span>
-          </div>
-
-          <h1>{notice.title}</h1>
-
-<div className={styles.actionRow}>
-  <button
-    className={styles.saveButton}
-    data-saved={isBookmarked}
-    aria-pressed={isBookmarked}
-    onClick={toggleBookmark}
-  >
-    {isBookmarked ? "★ 북마크 저장됨" : "☆ 북마크 추가"}
-  </button>
-</div>
-
-
-          <div className={styles.meta}>
-            <span>출처: {notice.source}</span>
-            <span>게시일: {notice.date}</span>
-          </div>
-
-          <div className={styles.deadline}>
-            <span>신청 마감일</span>
-            <strong>{notice.deadline}</strong>
-          </div>
-
-          <section className={styles.summaryBox}>
-            <h2>✦ AI 핵심 요약</h2>
-            <p>{notice.summary}</p>
-            <small>서버 연동 전 테스트용 요약입니다.</small>
-          </section>
-
-          <section className={styles.section}>
-            <h2>나의 참여 자격 확인</h2>
-
-            <div
-              className={styles.eligibility}
-              data-type={eligibility.type}
-            >
-              <strong>{eligibility.status}</strong>
-              <p>{eligibility.reason}</p>
-            </div>
-
-            <div className={styles.conditions}>
-              {[
-                ["캠퍼스", notice.campus],
-                ["대상 학과", notice.department],
-                ["대상 학년", notice.grade],
-                ["거주 방식", notice.residence],
-              ].map(([label, value]) => (
-                <div
-                  className={styles.condition}
-                  key={label}
-                >
-                  <span>{label}</span>
-                  <strong>{value || "확인 필요"}</strong>
-                </div>
-              ))}
-            </div>
-
-            {!profile && (
-              <Link
-                href="/onboarding"
-                className={styles.profileLink}
-              >
-                개인화 프로필 설정하기 →
-              </Link>
-            )}
-
-            <p className={styles.warning}>
-              기본 조건 판별은 참고용이며 실제 참여 자격을
-              보장하지 않습니다.
-            </p>
-          </section>
-
-          <section className={styles.section}>
-            <h2>공지사항 내용</h2>
-            <p>{notice.detail}</p>
-          </section>
-
-          <section className={styles.section}>
-            <h2>신청 방법 및 준비 사항</h2>
-            <p>
-              구체적인 신청 절차와 제출 서류는
-              공식 공지 원문에서 확인해야 합니다.
-            </p>
-            
-<div className={styles.todo}>
-  · 신청 자격 및 일정 확인
-</div>
-
-<div className={styles.todo}>
-  · 신청 방법 및 제출 서류 확인
-</div>
-
-{savedTask ? (
-  <div className={styles.savedTask}>
-    <label>
-      <input
-        type="checkbox"
-        checked={savedTask.done}
-        onChange={toggleSavedTask}
-      />
-      <span>
-        {savedTask.done
-          ? "준비 사항 완료"
-          : "나의 준비 사항에 추가됨"}
-      </span>
-    </label>
-
-    <button
-      className={styles.removeButton}
-      onClick={removeTask}
-    >
-      삭제
-    </button>
-  </div>
-) : (
-  <button
-    className={styles.addTaskButton}
-    onClick={addTask}
-  >
-    + 나의 준비 사항에 추가
-  </button>
-)}
-
-          </section>
-
-          <section className={styles.sourceBox}>
-            <h2>공식 공지사항 원문</h2>
-            <p>
-              실제 원문 링크와 첨부파일은 공지사항
-              크롤링 서비스 연동 이후 제공됩니다.
-            </p>
-          </section>
-
-          <Link href="/" className={styles.mainButton}>
-            공지사항 목록으로 돌아가기
-          </Link>
-        </article>
-
-        <footer className={styles.footer}>
-          공사다잡 · 단국대학교 인공지능융합플랫폼 프로젝트
-        </footer>
-      </main>
-    </div>
-  );
+  return <div className={styles.page}>
+    <header className={styles.header}><Link href="/" className={styles.brand}><div className={styles.logo}>✓</div><strong>공사다잡</strong></Link><Link href="/notices" className={styles.backButton}>← 공지 목록</Link></header>
+    <main className={styles.container}>
+      <ApiState resource={resource} />
+      {notice && <article className={styles.card}>
+        <div className={styles.badges}><span className={styles.category}>{notice.category || "분석 대기"}</span></div>
+        <h1>{notice.title}</h1>
+        <div className={styles.meta}><span>{notice.source.server_name} · {notice.source.board_name}</span><span>{formatDate(notice.published_at)}</span></div>
+        <p className={styles.deadline}>신청 마감 <strong>{formatDate(notice.deadline)}</strong></p>
+        <div className={styles.actionRow}><button className={styles.saveButton} disabled={busy} aria-pressed={notice.bookmarked} onClick={() => mutate("bookmark")}>{notice.bookmarked ? "★ 북마크 해제" : "☆ 북마크 저장"}</button></div>
+        <section className={styles.summaryBox}><h2>AI 요약</h2>
+          {notice.summary_lines.length ? notice.summary_lines.map((line, index) => <p key={index}>{line}</p>) : <p>아직 분석 결과가 없습니다. 아래 원문을 확인해 주세요.</p>}
+          {(notice.review_required || notice.attachment_check_needed) && <p className={styles.warning}>원문·첨부파일에 추가 조건이 있을 수 있습니다. 신청 전에 반드시 확인해 주세요.</p>}
+        </section>
+        <section className={styles.section}><h2>나의 참여 가능 여부</h2><ApiState resource={eligibility} />
+          {eligibility.data && <div className={styles.eligibility} data-type={eligibility.data.status === "ELIGIBLE" ? "matched" : eligibility.data.status === "NOT_ELIGIBLE" ? "unmatched" : "unknown"}>
+            <strong>{ELIGIBILITY_LABELS[eligibility.data.status]}</strong>
+            {eligibility.data.notes.map((note, index) => <p key={index}>{note}</p>)}
+            {eligibility.data.groups.map((group) => <div key={group.logic_group}><h3>조건 그룹 {group.logic_group} · {ELIGIBILITY_LABELS[group.status]}</h3>
+              {group.conditions.map((condition) => <div key={condition.requirement_id} className={styles.condition}><p>{condition.mandatory ? "필수" : "우대"} · {condition.reason}</p>{condition.evidence_text && <p>원문 근거: {condition.evidence_text}</p>}</div>)}
+            </div>)}
+          </div>}
+          <Link className={styles.profileLink} href="/settings">내 프로필 수정 →</Link>
+        </section>
+        <section className={styles.section}><h2>공지 본문</h2><p style={{ whiteSpace: "pre-wrap" }}>{notice.content_text || "본문 텍스트가 없습니다. 공식 원문과 첨부파일을 확인해 주세요."}</p></section>
+        <section className={styles.section}><h2>신청 방법 및 준비 사항</h2><p>{notice.application_method || "공식 원문에서 신청 방법을 확인해 주세요."}</p>
+          {notice.documents.map((document, index) => <p key={index} className={styles.todo}>· {document}</p>)}
+          <button className={styles.addTaskButton} disabled={busy || taskAdded} onClick={() => mutate("todo")}>{taskAdded ? "준비 사항에 추가됨" : "+ 나의 준비 사항에 추가"}</button> <Link href="/tasks">일정 및 To-do 보기 →</Link>
+        </section>
+        <section className={styles.section}><h2>일정</h2>{notice.events.length ? notice.events.map((event) => <p key={event.id}>{event.title}: {formatDate(event.start_at || event.end_at)}{event.start_at && event.end_at && event.start_at !== event.end_at ? ` ~ ${formatDate(event.end_at)}` : ""}</p>) : <p>확인된 일정이 없습니다.</p>}</section>
+        <section className={styles.sourceBox}><h2>공식 원문 및 첨부파일</h2><p><ExternalLink url={notice.source_url}>공식 공지사항 원문</ExternalLink></p>
+          {notice.attachments.map((attachment) => <p key={attachment.id}><ExternalLink url={attachment.file_url}>{attachment.file_name}</ExternalLink></p>)}
+        </section>
+      </article>}
+      {message && <p role="status">{message}</p>}
+    </main>
+  </div>;
 }

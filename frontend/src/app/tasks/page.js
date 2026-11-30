@@ -3,69 +3,40 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import {
-  useDemoList,
-  initialTasks,
-  TASK_KEY,
-} from "../demoStorage";
+import { useApi, request } from "../../lib/useApi";
+import { formatDate } from "../../lib/contracts";
+import ApiState from "../ApiState";
+import Pagination from "../Pagination";
 import styles from "./tasks.module.css";
 
 export default function TasksPage() {
-  const [tasks, setTasks] = useDemoList(
-    TASK_KEY,
-    initialTasks
-  );
-
   const [filter, setFilter] = useState("all");
-
-  const completedCount = tasks.filter(
-    (task) => task.done
-  ).length;
-
-  const remainingCount =
-    tasks.length - completedCount;
-
-  const progress = tasks.length
-    ? Math.round(
-        (completedCount / tasks.length) * 100
-      )
-    : 0;
-
-  function toggleTask(id) {
-    setTasks((previous) =>
-      previous.map((task) =>
-        task.id === id
-          ? { ...task, done: !task.done }
-          : task
-      )
-    );
+  const [page, setPage] = useState(1);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const params = new URLSearchParams({ page: String(page), limit: "20" });
+  if (filter !== "all") params.set("done", String(filter === "completed"));
+  const resource = useApi(`/todos?${params}`, { authenticated: true });
+  const tasks = resource.data?.items || [];
+  const completedCount = tasks.filter((task) => task.done).length;
+  const remainingCount = tasks.length - completedCount;
+  const progress = tasks.length ? Math.round(completedCount / tasks.length * 100) : 0;
+  async function mutateTask(id, remove = false) {
+    if (remove && !window.confirm("해당 준비 사항을 삭제하시겠습니까?")) return;
+    setBusy(true); setMessage("");
+    try {
+      await request(`/todos/${id}`, { method: remove ? "DELETE" : "PATCH",
+        ...(remove ? {} : { body: { done: !tasks.find((task) => task.id === id).done } }),
+      });
+      if (tasks.length === 1 && page > 1) setPage(page - 1);
+      else resource.reload();
+    } catch (error) { setMessage(error.message); }
+    finally { setBusy(false); }
   }
+  function toggleTask(id) { return mutateTask(id); }
+  function removeTask(id) { return mutateTask(id, true); }
 
-  function removeTask(id) {
-    const confirmed = window.confirm(
-      "해당 준비 사항을 삭제하시겠습니까?"
-    );
-
-    if (!confirmed) return;
-
-    setTasks((previous) =>
-      previous.filter((task) => task.id !== id)
-    );
-  }
-
-  const filteredTasks = tasks
-    .filter((task) => {
-      if (filter === "pending") return !task.done;
-      if (filter === "completed") return task.done;
-      return true;
-    })
-    .sort((a, b) => {
-      return String(a.date || "").localeCompare(
-        String(b.date || ""),
-        undefined,
-        { numeric: true }
-      );
-    });
+  const filteredTasks = tasks;
 
   return (
     <div className={styles.page}>
@@ -105,7 +76,7 @@ export default function TasksPage() {
 
         <div className={styles.stats}>
           <div className={styles.stat}>
-            <p>전체 준비 사항</p>
+            <p>현재 페이지 준비 사항</p>
             <strong>{tasks.length}개</strong>
           </div>
 
@@ -126,7 +97,7 @@ export default function TasksPage() {
 
         <section className={styles.progressCard}>
           <div className={styles.progressHeader}>
-            <h3>전체 준비 진행률</h3>
+            <h3>현재 페이지 준비 진행률</h3>
             <strong>{progress}%</strong>
           </div>
 
@@ -145,6 +116,8 @@ export default function TasksPage() {
           </div>
         </section>
 
+        <ApiState resource={resource} />
+        {message && <p role="alert">{message}</p>}
         <section className={styles.listCard}>
           <div className={styles.listHeader}>
             <div>
@@ -166,7 +139,7 @@ export default function TasksPage() {
                       : ""
                   }
                   aria-pressed={filter === value}
-                  onClick={() => setFilter(value)}
+                  onClick={() => { setFilter(value); setPage(1); }}
                 >
                   {label}
                 </button>
@@ -174,7 +147,7 @@ export default function TasksPage() {
             </div>
           </div>
 
-          {filteredTasks.length === 0 && (
+          {resource.data && filteredTasks.length === 0 && (
             <div className={styles.empty}>
               <p>표시할 준비 사항이 없습니다.</p>
               <Link href="/notices">
@@ -184,9 +157,7 @@ export default function TasksPage() {
           )}
 
           {filteredTasks.map((task) => {
-            const noticeId = String(task.id).match(
-              /^notice-(\d+)$/
-            )?.[1];
+            const noticeId = task.notice_id;
 
             return (
               <article
@@ -198,6 +169,7 @@ export default function TasksPage() {
                   <input
                     type="checkbox"
                     checked={task.done}
+                    disabled={busy}
                     onChange={() => toggleTask(task.id)}
                   />
 
@@ -213,7 +185,7 @@ export default function TasksPage() {
                     </strong>
 
                     <p>
-                      마감일 {task.date || "미정"}
+                      마감일 {formatDate(task.due_at)}
                     </p>
                   </div>
                 </label>
@@ -226,6 +198,7 @@ export default function TasksPage() {
                   )}
 
                   <button
+                    disabled={busy}
                     onClick={() => removeTask(task.id)}
                   >
                     삭제
@@ -236,11 +209,8 @@ export default function TasksPage() {
           })}
         </section>
 
-        <div className={styles.info}>
-          현재 준비 사항은 브라우저에 저장되는
-          테스트용 데이터입니다. 실제 사용자별 일정 관리는
-          서버 연동 이후 제공됩니다.
-        </div>
+        <Pagination page={page} total={resource.data?.total || 0} onChange={setPage} />
+        <div className={styles.info}>준비 사항은 로그인한 계정에 저장됩니다. 총 {resource.data?.total || 0}개 · 날짜는 한국 시간 기준입니다.</div>
 
         <Link
           href="/dashboard"

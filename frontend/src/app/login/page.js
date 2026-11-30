@@ -3,19 +3,30 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { getSupabase } from "../../lib/supabase";
 import styles from "./login.module.css";
 
 export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [message, setMessage] = useState("");
 
-  function handleLogin(event) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+
+  async function handleLogin(event) {
     event.preventDefault();
 
-    // 추후 백엔드 로그인 API 연동
-    setMessage(
-      "현재는 UI 테스트 단계입니다. 실제 로그인은 서버 연동 후 이용할 수 있습니다."
-    );
+    const client = getSupabase();
+    if (!client) { setMessage("로그인 서비스가 아직 설정되지 않았습니다. 관리자에게 문의해 주세요."); return; }
+    const form = new FormData(event.currentTarget);
+    setBusy(true); setMessage("");
+    try {
+      const { error } = await client.auth.signInWithPassword({ email: form.get("email"), password: form.get("password") });
+      if (error) throw error;
+      router.push("/dashboard");
+    } catch { setMessage("로그인하지 못했습니다. 이메일·비밀번호와 이메일 인증 여부를 확인해 주세요."); }
+    finally { setBusy(false); }
   }
 
   return (
@@ -82,6 +93,7 @@ export default function LoginPage() {
 
           <button
             type="submit"
+            disabled={busy}
             className={styles.submit}
           >
             로그인

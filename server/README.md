@@ -17,7 +17,7 @@ pip install -r requirements.txt
 cp .env.example .env            # 필요하면 값 수정
 
 pytest                          # 테스트 (전부 passed 나와야 정상)
-python scripts/seed_dev_data.py # 샘플 공지 6건 넣기 (프론트 데모 데이터와 동일)
+python scripts/seed_dev_data.py # 선택: 개발용 샘플 공지 6건 넣기
 uvicorn app.main:app --reload   # http://127.0.0.1:8000/docs 에서 API 문서 확인
 ```
 
@@ -114,7 +114,8 @@ uvicorn app.main:app --reload      # AUTO_CREATE_TABLES=true라 시작할 때 �
 
 - API 주소: `http://127.0.0.1:8000/api/v1`, 문서: `/docs`
 - 로그인 후 Supabase access token을 `Authorization: Bearer <token>` 헤더로 전송
-- 샘플 데이터(`seed_dev_data.py`)는 `noticeData.js`와 같은 6건
+- 프론트는 `/api/v1` 프록시로 실제 서버 데이터를 조회한다. 설정: `frontend/README.md`
+- 샘플 데이터(`seed_dev_data.py`)는 개발용 6건이며 실제 AI 분석 결과가 아니다.
 
 ## 폴더 구조
 

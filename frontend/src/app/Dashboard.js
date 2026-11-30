@@ -1,581 +1,118 @@
-
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
+import { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import styles from "./page.module.css";
-import {
-  useDemoList,
-  initialTasks,
-  BOOKMARK_KEY,
-  TASK_KEY,
-} from "./demoStorage";
+import { useSession } from "./SessionProvider";
+import { useApi, request } from "../lib/useApi";
+import { getSupabase } from "../lib/supabase";
+import { CATEGORIES, RESIDENCES, ELIGIBILITY_LABELS, formatDate } from "../lib/contracts";
+import ApiState from "./ApiState";
+import Pagination from "./Pagination";
 
-// 서버 연동 전 테스트용 공지사항
-import { notices } from "./noticeData";
-
-
-const categories = [
-  "학사", "장학", "행사", "기숙사",
-  "취업", "봉사", "학생복지", "공모전",
-];
-
-// 브라우저에 저장된 개인화 프로필 읽기
-function subscribeProfile(callback) {
-  window.addEventListener("storage", callback);
-  return () => window.removeEventListener("storage", callback);
-}
-
-function getProfileSnapshot() {
-  try {
-    return localStorage.getItem("gonsadajob_profile");
-  } catch {
-    return null;
-  }
-}
-
-function getServerSnapshot() {
-  return null;
-}
-
-function parseProfile(value) {
-  try {
-    const data = value ? JSON.parse(value) : null;
-    return data && typeof data === "object" ? data : null;
-  } catch {
-    return null;
-  }
-}
-
-function normalize(value) {
-  return String(value || "").replace(/\s/g, "").toLowerCase();
-}
-
-export default function Dashboard({
-  initialMenu = "dashboard",
-}) {
-  const storedProfile = useSyncExternalStore(
-    subscribeProfile,
-    getProfileSnapshot,
-    getServerSnapshot
-  );
-
-  const userProfile = parseProfile(storedProfile);
-
-  const [tasks, setTasks] = useDemoList(
-  TASK_KEY,
-  initialTasks
-);
-  const [bookmarks, setBookmarks] = useDemoList(
-  BOOKMARK_KEY,
-  []
-);
+export default function Dashboard({ initialMenu = "dashboard" }) {
+  const { session, ready } = useSession();
+  const profile = useApi("/users/me", { authenticated: true });
+  const userProfile = profile.data;
+  const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
-  const [campus, setCampus] = useState(null);
-  const [department, setDepartment] = useState(null);
-  const [grade, setGrade] = useState(null);
-  const [category, setCategory] = useState(null);
-  const [residence, setResidence] = useState(null);
-  const activeMenu = initialMenu;
-const router = useRouter();
-  const interests = Array.isArray(userProfile?.interests)
-    ? userProfile.interests
-    : [];
-
-  const selectedCampus =
-    campus ?? userProfile?.campus ?? "전체";
-
-  const selectedDepartment =
-    department ?? (userProfile ? "내 전공" : "전체");
-
-  const selectedGrade =
-    grade ?? userProfile?.grade ?? "전체";
-
-  const selectedCategory =
-    category ?? (interests.length ? "내 관심 분야" : "전체");
-
-  const selectedResidence =
-    residence ?? userProfile?.residence ?? "전체";
-
-  const departmentOptions = [
-    ...new Set([
-      "소프트웨어학과",
-      "식량생명공학과",
-      "경영학과",
-      userProfile?.department,
-      userProfile?.doubleMajor,
-    ].filter(Boolean)),
-  ];
-
-  const completedCount = tasks.filter((task) => task.done).length;
-  const progress = tasks.length
-  ? Math.round((completedCount / tasks.length) * 100)
-  : 0;
-
-  const filtersDisabled = activeMenu !== "dashboard";
-
-  function toggleTask(id) {
-    setTasks((previous) =>
-      previous.map((task) =>
-        task.id === id ? { ...task, done: !task.done } : task
-      )
-    );
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState("");
+  const [includeNeedsCheck, setIncludeNeedsCheck] = useState(true);
+  const [message, setMessage] = useState("");
+  const [pending, setPending] = useState(null);
+  const personal = initialMenu === "dashboard" && Boolean(session);
+  const bookmarks = initialMenu === "bookmarks";
+  const params = new URLSearchParams({ page: String(page), limit: "20" });
+  if (personal) params.set("include_needs_check", String(includeNeedsCheck));
+  if (!personal && !bookmarks) {
+    if (query) params.set("q", query);
+    if (category) params.set("category", category);
   }
+  const endpoint = bookmarks ? "/bookmarks" : personal ? "/recommendations" : "/notices";
+  const resource = useApi(`${endpoint}?${params}`, { authenticated: bookmarks || personal });
+  const entries = resource.data?.items || [];
+  const notices = entries.map((item) => item.notice || item);
 
-  function toggleBookmark(id) {
-    setBookmarks((previous) =>
-      previous.includes(id)
-        ? previous.filter((item) => item !== id)
-        : [...previous, id]
-    );
+  async function toggleBookmark(notice) {
+    if (!session) { setMessage("북마크는 로그인 후 사용할 수 있습니다."); return; }
+    setPending(notice.id); setMessage("");
+    try {
+      await request(notice.bookmarked ? `/bookmarks/${notice.id}` : "/bookmarks", {
+        method: notice.bookmarked ? "DELETE" : "POST",
+        ...(notice.bookmarked ? {} : { body: { notice_id: notice.id } }),
+      });
+      if (bookmarks && notices.length === 1 && page > 1) setPage(page - 1);
+      else resource.reload();
+    } catch (error) { setMessage(error.message); }
+    finally { setPending(null); }
   }
-
-  function resetFilters() {
-    setSearch("");
-    setCampus("전체");
-    setDepartment("전체");
-    setGrade("전체");
-    setCategory("전체");
-    setResidence("전체");
+  async function logout() {
+    try {
+      const { error } = await getSupabase().auth.signOut();
+      if (error) throw error;
+      setPage(1); setMessage("");
+    } catch { setMessage("로그아웃하지 못했습니다. 다시 시도해 주세요."); }
   }
-
-  function applyProfile() {
-    setSearch("");
-    setCampus(null);
-    setDepartment(null);
-    setGrade(null);
-    setCategory(null);
-    setResidence(null);
-    if (activeMenu !== "dashboard") {
-  router.push("/dashboard");
-}
-  }
-
-  const filteredNotices = notices.filter((notice) => {
-    const keyword = search.trim().toLowerCase();
-
-    const matchesSearch = [
-      notice.title,
-      notice.summary,
-      notice.source,
-      notice.category,
-    ].some((text) => text.toLowerCase().includes(keyword));
-
-    if (!matchesSearch) return false;
-
-    if (activeMenu === "all") return true;
-
-    if (activeMenu === "bookmarks") {
-      return bookmarks.includes(notice.id);
-    }
-
-    const matchesDoubleMajor =
-      Boolean(userProfile?.doubleMajor) &&
-      normalize(notice.department) ===
-        normalize(userProfile.doubleMajor);
-
-    const matchesCampus =
-      selectedCampus === "전체" ||
-      notice.campus === "전체" ||
-      notice.campus === selectedCampus ||
-      (campus === null &&
-        selectedDepartment === "내 전공" &&
-        matchesDoubleMajor);
-
-    const matchesDepartment =
-      selectedDepartment === "전체" ||
-      notice.department === "전체" ||
-      (selectedDepartment === "내 전공"
-        ? normalize(notice.department) ===
-            normalize(userProfile?.department) ||
-          matchesDoubleMajor
-        : normalize(notice.department) ===
-          normalize(selectedDepartment));
-
-    const matchesGrade =
-      selectedGrade === "전체" ||
-      notice.grade === "전체" ||
-      notice.grade === selectedGrade;
-
-    const matchesCategory =
-      selectedCategory === "전체" ||
-      (selectedCategory === "내 관심 분야"
-        ? interests.includes(notice.category) || notice.common === true
-        : notice.category === selectedCategory);
-
-    const matchesResidence =
-      selectedResidence === "전체" ||
-      notice.residence === "전체" ||
-      notice.residence === selectedResidence;
-
-    return (
-      matchesCampus &&
-      matchesDepartment &&
-      matchesGrade &&
-      matchesCategory &&
-      matchesResidence
-    );
-  });
-
-  return (
-    <div className={styles.page}>
-      <header className={styles.header}>
-        <div className={styles.brand}>
-          <div className={styles.logo}>✓</div>
-          <div>
-            <h1>공사다잡</h1>
-            <p>공지사항 다 잡아</p>
-          </div>
-        </div>
-
-        
-<nav className={styles.navigation}>
-  <Link
-    href="/dashboard"
-    className={
-      activeMenu === "dashboard"
-        ? styles.active
-        : ""
-    }
-  >
-    대시보드
-  </Link>
-
-  <Link
-    href="/notices"
-    className={
-      activeMenu === "all"
-        ? styles.active
-        : ""
-    }
-  >
-    전체 공지
-  </Link>
-
-  <Link
-    href="/bookmarks"
-    className={
-      activeMenu === "bookmarks"
-        ? styles.active
-        : ""
-    }
-  >
-    북마크 ({bookmarks.length})
-  </Link>
-
-  <Link href="/tasks">
-    일정 및 To-do
-  </Link>
-</nav>
-
-
-        <span className={styles.demo}>프로토타입</span>
-      </header>
-
-      <main className={styles.dashboard}>
-        <aside className={styles.sidebar}>
-          <section className={styles.taskSection}>
-            <p className={styles.eyebrow}>MY CHECKLIST</p>
-            <h2>나의 준비 사항</h2>
-            <p className={styles.description}>
-              중요한 일정과 준비물을 놓치지 마세요.
-            </p>
-
-            <div className={styles.progressInfo}>
-              <span>준비 진행률</span>
-              <strong>{progress}%</strong>
-            </div>
-
-            <div className={styles.progressTrack}>
-              <div
-                className={styles.progressBar}
-                style={{ width: `${progress}%` }}
-              />
-            </div>
-
-            <p className={styles.taskCount}>
-              {tasks.length}개 중 {completedCount}개 완료
-            </p>
-
-            <div className={styles.taskList}>
-              {tasks.map((task) => (
-                <label className={styles.task} key={task.id}>
-                  <input
-                    type="checkbox"
-                    checked={task.done}
-                    onChange={() => toggleTask(task.id)}
-                  />
-                  <div>
-                    <span className={task.done ? styles.completed : ""}>
-                      {task.title}
-                    </span>
-                    <small>마감 {task.date}</small>
-                  </div>
-                </label>
-              ))}
-            </div>
-          </section>
-
-          <div className={styles.account}>
-            <div className={styles.avatar}>
-              {userProfile ? "D" : "U"}
-            </div>
-            <div>
-              <strong>
-                {userProfile ? "개인화 프로필" : "게스트 사용자"}
-              </strong>
-
-              {userProfile && (
-                <>
-                  <p>단국대학교 {userProfile.campus}</p>
-                  <p>{userProfile.department}</p>
-                  {userProfile.doubleMajor && (
-                    <p>복수전공: {userProfile.doubleMajor}</p>
-                  )}
-                  <p>
-                    {userProfile.grade} · {userProfile.residence}
-                  </p>
-                </>
-              )}
-
-              <p>
-                <Link href="/login">로그인</Link>
-                {" · "}
-                <Link href="/register">회원가입</Link>
-              </p>
-              <p>
-                <Link href={userProfile ? "/settings" : "/onboarding"}>
-  {userProfile ? "마이페이지 →" : "개인화 프로필 설정 →"}
-</Link>
-              </p>
-            </div>
-          </div>
-        </aside>
-
-        <section className={styles.content}>
-          <div className={styles.welcome}>
-            <p className={styles.eyebrow}>
-              DANKOOK UNIVERSITY · CAMPUS NOTICE
-            </p>
-            <h2>학교 소식, 이제 한곳에서.</h2>
-            <p>나에게 필요한 단국대학교 공지사항을 확인하세요.</p>
-          </div>
-
-          {userProfile ? (
-            <div className={styles.profileBanner}>
-              <div>
-                <strong>나의 개인화 프로필</strong>
-                <p>
-                  {userProfile.campus} · {userProfile.department}
-                  {userProfile.doubleMajor
-                    ? ` / ${userProfile.doubleMajor}`
-                    : ""}
-                  {" · "}{userProfile.grade}
-                </p>
-                <p>
-                  관심 분야: {interests.length
-                    ? interests.join(", ")
-                    : "전체"}
-                </p>
-              </div>
-              <Link href="/settings">프로필 수정 →</Link>
-            </div>
-          ) : (
-            <div className={styles.profileBanner}>
-              <div>
-                <strong>나만의 맞춤 공지사항을 만나보세요.</strong>
-                <p>학과와 관심 분야를 설정하면 맞춤 공지를 제공합니다.</p>
-              </div>
-              <Link href="/onboarding">프로필 설정 →</Link>
-            </div>
-          )}
-
-          <div className={styles.noticeHeader}>
-            <div>
-              <h2>
-                {activeMenu === "bookmarks"
-                  ? "저장한 공지사항"
-                  : activeMenu === "all"
-                  ? "전체 공지사항"
-                  : "맞춤 공지사항"}
-              </h2>
-              <p>총 {filteredNotices.length}개의 공지사항 · 예시 데이터</p>
-            </div>
-
-            <input
-              className={styles.search}
-              type="search"
-              placeholder="공지사항 검색"
-              aria-label="공지사항 검색"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-            />
-          </div>
-
-          <div className={styles.noticeGrid}>
-            {filteredNotices.map((notice) => (
-              <article className={styles.noticeCard} key={notice.id}>
-                <div className={styles.cardTop}>
-                  <span
-                    className={styles.category}
-                    data-category={notice.category}
-                  >
-                    {notice.category}
-                  </span>
-                  <button
-                    className={styles.bookmark}
-                    aria-label={
-                      bookmarks.includes(notice.id)
-                        ? "북마크 해제"
-                        : "북마크 추가"
-                    }
-                    aria-pressed={bookmarks.includes(notice.id)}
-                    onClick={() => toggleBookmark(notice.id)}
-                  >
-                    {bookmarks.includes(notice.id) ? "★" : "☆"}
-                  </button>
-                </div>
-
-                <h3>{notice.title}</h3>
-
-                <p className={styles.campusLabel}>
-                  {notice.campus === "전체"
-                    ? "공통 캠퍼스"
-                    : notice.campus}
-                </p>
-
-                <span className={styles.aiLabel}>AI 요약 예시</span>
-                <p className={styles.summary}>{notice.summary}</p>
-
-                <div className={styles.cardMeta}>
-                  <span>{notice.source}</span>
-                  <span>{notice.date}</span>
-                </div>
-
-                <div className={styles.cardBottom}>
-                  <strong>마감 {notice.deadline}</strong>
-                                    <Link href={`/notices/${notice.id}`}>
-                    자세히 보기 →
-                  </Link>
-                </div>
-
-              </article>
-            ))}
-          </div>
-
-          {filteredNotices.length === 0 && (
-            <div className={styles.empty}>
-              조건에 맞는 공지사항이 없습니다.
-            </div>
-          )}
-
-          <section className={styles.filterPanel}>
-            <div className={styles.filterHeader}>
-              <div>
-                <h2>공지사항 맞춤 필터</h2>
-                <p>나에게 맞는 공지사항을 선택해 보세요.</p>
-              </div>
-              <div className={styles.filterActions}>
-                {userProfile && (
-                  <button onClick={applyProfile}>
-                    내 프로필 적용
-                  </button>
-                )}
-                <button onClick={resetFilters}>초기화</button>
-              </div>
-            </div>
-
-            {filtersDisabled && (
-              <p className={styles.description}>
-                전체 공지 및 북마크에서는 검색만 적용됩니다.
-              </p>
-            )}
-
-            <div className={styles.filters}>
-              <label>
-                캠퍼스
-                <select
-                  value={selectedCampus}
-                  disabled={filtersDisabled}
-                  onChange={(event) => setCampus(event.target.value)}
-                >
-                  <option>전체</option>
-                  <option>죽전캠퍼스</option>
-                  <option>천안캠퍼스</option>
-                </select>
-              </label>
-
-              <label>
-                학과
-                <select
-                  value={selectedDepartment}
-                  disabled={filtersDisabled}
-                  onChange={(event) => setDepartment(event.target.value)}
-                >
-                  <option>전체</option>
-                  {userProfile && <option>내 전공</option>}
-                  {departmentOptions.map((item) => (
-                    <option key={item}>{item}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                학년
-                <select
-                  value={selectedGrade}
-                  disabled={filtersDisabled}
-                  onChange={(event) => setGrade(event.target.value)}
-                >
-                  <option>전체</option>
-                  <option>1학년</option>
-                  <option>2학년</option>
-                  <option>3학년</option>
-                  <option>4학년</option>
-                </select>
-              </label>
-
-              <label>
-                관심 분야
-                <select
-                  value={selectedCategory}
-                  disabled={filtersDisabled}
-                  onChange={(event) => setCategory(event.target.value)}
-                >
-                  <option>전체</option>
-                  {interests.length > 0 && (
-                    <option>내 관심 분야</option>
-                  )}
-                  {categories.map((item) => (
-                    <option key={item}>{item}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                거주 방식
-                <select
-                  value={selectedResidence}
-                  disabled={filtersDisabled}
-                  onChange={(event) => setResidence(event.target.value)}
-                >
-                  <option>전체</option>
-                  <option>기숙사</option>
-                  <option>자취</option>
-                  <option>통학</option>
-                </select>
-              </label>
-            </div>
-          </section>
-
-          <footer className={styles.footer}>
-            공사다잡 · 공지사항 다 잡아
-            <br />
-            단국대학교 인공지능융합플랫폼 프로젝트
-          </footer>
+  return <div className={styles.page}>
+    <header className={styles.header}>
+      <Link href="/" className={styles.brand}><div className={styles.logo}>✓</div><div><h1>공사다잡</h1><p>공지사항 다 잡아</p></div></Link>
+      <nav className={styles.navigation}>
+        <Link href="/dashboard" className={initialMenu === "dashboard" ? styles.active : ""}>대시보드</Link>
+        <Link href="/notices" className={initialMenu === "all" ? styles.active : ""}>전체 공지</Link>
+        <Link href="/bookmarks" className={bookmarks ? styles.active : ""}>북마크</Link>
+        <Link href="/tasks">일정 및 To-do</Link>
+      </nav>
+    </header>
+    <main className={styles.dashboard}>
+      <aside className={styles.sidebar}>
+        <section className={styles.taskSection}>
+          <p className={styles.eyebrow}>MY PROFILE</p><h2>나의 대학생활</h2>
+          {session && <ApiState resource={profile} />}
+          {userProfile && <div className={styles.account}><div>
+            <p>{userProfile.campus || "캠퍼스 미설정"}</p>
+            <p>{userProfile.department || "학과 미설정"}</p>
+            <p>{userProfile.year ? `${userProfile.year}학년` : "학년 미설정"} · {RESIDENCES[userProfile.residence] || "거주 방식 미설정"}</p>
+            <p>관심 분야: {userProfile.interests.join(", ") || "전체"}</p>
+          </div></div>}
+          <p><Link href="/settings">프로필 설정 →</Link></p>
+          <p><Link href="/tasks">나의 일정 및 준비 사항 →</Link></p>
+          {ready && (session ? <button onClick={logout}>로그아웃</button> : <p><Link href="/login">로그인</Link> · <Link href="/register">회원가입</Link></p>)}
         </section>
-      </main>
-    </div>
-  );
+      </aside>
+      <section className={styles.content}>
+        <div className={styles.welcome}><p className={styles.eyebrow}>DANKOOK UNIVERSITY · CAMPUS NOTICE</p><h2>학교 소식, 이제 한곳에서.</h2><p>나에게 필요한 단국대학교 공지사항을 확인하세요.</p></div>
+        {initialMenu === "dashboard" && <div className={styles.profileBanner}>
+          <div><strong>{personal ? "나의 프로필에 맞춘 추천" : "로그인하고 맞춤 공지를 만나보세요"}</strong>
+            <p>{personal ? "참여 조건, 관심 분야, 학과, 마감일을 바탕으로 추천합니다. 분석 전 공지는 전체 공지에서 확인하세요." : "지금은 전체 공지를 보여드립니다. 프로필을 저장하면 맞춤 추천을 이용할 수 있습니다."}</p></div>
+          <Link href={session ? "/settings" : "/login"}>{session ? "프로필 수정 →" : "로그인 →"}</Link>
+        </div>}
+        <div className={styles.noticeHeader}><div><h2>{bookmarks ? "저장한 공지사항" : personal ? "맞춤 공지사항" : "전체 공지사항"}</h2>
+          {resource.data && <p>총 {resource.data.total}개의 공지사항</p>}</div></div>
+        {!personal && !bookmarks && <form className={styles.filters} onSubmit={(event) => { event.preventDefault(); setQuery(search.trim()); setPage(1); }}>
+          <label>검색<input className={styles.search} type="search" maxLength={100} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="제목·본문 검색" /></label>
+          <label>분류<select value={category} onChange={(event) => { setCategory(event.target.value); setPage(1); }}><option value="">전체</option>{CATEGORIES.map((item) => <option key={item}>{item}</option>)}</select></label>
+          <button type="submit">검색</button>
+        </form>}
+        {personal && <label><input type="checkbox" checked={includeNeedsCheck} onChange={(event) => { setIncludeNeedsCheck(event.target.checked); setPage(1); }} /> 추가 확인이 필요한 공지도 포함</label>}
+        {message && <p role="alert">{message}</p>}
+        <ApiState resource={resource} />
+        <div className={styles.noticeGrid}>
+          {notices.map((notice, index) => <article className={styles.noticeCard} key={notice.id}>
+            <div className={styles.cardTop}><span className={styles.category} data-category={notice.category}>{notice.category || "분석 대기"}</span>
+              <button className={styles.bookmark} disabled={pending !== null} aria-label={notice.bookmarked ? "북마크 해제" : "북마크 추가"} aria-pressed={notice.bookmarked} onClick={() => toggleBookmark(notice)}>{notice.bookmarked ? "★" : "☆"}</button></div>
+            <h3>{notice.title}</h3>
+            <span className={styles.aiLabel}>{notice.analysis_status === "REVIEW_REQUIRED" ? "AI 요약 · 원문 확인 필요" : "AI 요약"}</span>
+            <p className={styles.summary}>{notice.summary_lines.join(" ") || "아직 분석 결과가 없습니다. 원문을 확인해 주세요."}</p>
+            {personal && <div><strong>{ELIGIBILITY_LABELS[entries[index].eligibility]}</strong><p>{entries[index].reasons.join(" · ")}</p></div>}
+            <div className={styles.cardMeta}><span>{notice.source.board_name}</span><span>{formatDate(notice.published_at)}</span></div>
+            <div className={styles.cardBottom}><strong>마감 {formatDate(notice.deadline)}</strong><Link href={`/notices/${notice.id}`}>자세히 보기 →</Link></div>
+          </article>)}
+        </div>
+        {resource.data && notices.length === 0 && <div className={styles.empty}>{personal ? "현재 추천할 분석 완료 공지가 없습니다. 전체 공지를 확인하거나 프로필을 설정해 주세요." : "표시할 공지사항이 없습니다."}</div>}
+        <Pagination page={page} total={resource.data?.total || 0} onChange={setPage} />
+        <footer className={styles.footer}>공사다잡 · 단국대학교 인공지능융합플랫폼 프로젝트</footer>
+      </section>
+    </main>
+  </div>;
 }

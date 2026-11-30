@@ -3,6 +3,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { getSupabase } from "../../lib/supabase";
 import styles from "../login/login.module.css";
 
 export default function RegisterPage() {
@@ -10,7 +11,10 @@ export default function RegisterPage() {
   const [message, setMessage] = useState("");
   const [success, setSuccess] = useState(false);
 
-  function handleRegister(event) {
+  const [busy, setBusy] = useState(false);
+  const [signedIn, setSignedIn] = useState(false);
+
+  async function handleRegister(event) {
     event.preventDefault();
 
     const formData = new FormData(event.currentTarget);
@@ -35,11 +39,19 @@ export default function RegisterPage() {
       return;
     }
 
-    // 추후 백엔드 회원가입 API 연동
-    setSuccess(true);
-    setMessage(
-      "입력값 검증이 완료되었습니다. 실제 회원가입은 서버 연동 후 가능합니다."
-    );
+    const client = getSupabase();
+    if (!client) { setMessage("회원가입 서비스가 아직 설정되지 않았습니다. 관리자에게 문의해 주세요."); return; }
+    setBusy(true); setMessage("");
+    try {
+      const { data, error } = await client.auth.signUp({
+        email: formData.get("email"), password,
+        options: { data: { display_name: name }, emailRedirectTo: `${window.location.origin}/login` },
+      });
+      if (error) throw error;
+      setSignedIn(Boolean(data.session)); setSuccess(true);
+      setMessage(data.session ? "회원가입되었습니다. 프로필을 설정해 주세요." : "이메일로 전송된 인증 링크를 확인한 뒤 로그인해 주세요.");
+    } catch { setMessage("회원가입하지 못했습니다. 입력 정보와 네트워크 연결을 확인해 주세요."); }
+    finally { setBusy(false); }
   }
 
   return (
@@ -140,6 +152,7 @@ export default function RegisterPage() {
 
           <button
             type="submit"
+            disabled={busy}
             className={styles.submit}
           >
             회원가입
@@ -160,11 +173,11 @@ export default function RegisterPage() {
 
           {success && (
             <Link
-              href="/onboarding"
+              href={signedIn ? "/onboarding" : "/login"}
               className={styles.submit}
               style={{ textAlign: "center" }}
             >
-              개인화 설정 체험하기 →
+              {signedIn ? "프로필 설정하기 →" : "로그인하기 →"}
             </Link>
           )}
         </form>
